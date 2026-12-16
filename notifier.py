@@ -1,8 +1,11 @@
 import smtplib
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
 from datetime import datetime
-from typing import List, Dict
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from typing import Dict, List
+
+from jinja2 import Template
+
 from config import Config
 
 EMAIL_HTML_TEMPLATE = """
@@ -95,6 +98,15 @@ EMAIL_HTML_TEMPLATE = """
             border-radius: 6px;
             margin-top: 6px;
         }
+        .url-fallback {
+            display: inline-block;
+            font-size: 13px;
+            color: #92400e;
+            background-color: #fef3c7;
+            padding: 6px 10px;
+            border-radius: 6px;
+            margin-top: 6px;
+        }
         .footer {
             text-align: center;
             padding: 20px;
@@ -126,7 +138,11 @@ EMAIL_HTML_TEMPLATE = """
                     {% endfor %}
                 </div>
                 <div class="summary">{{ item.summary }}</div>
+                {% if item.has_valid_url %}
                 <a href="{{ item.url }}" target="_blank" class="btn">Ver Edital Completo ➔</a>
+                {% else %}
+                <div class="url-fallback">⚠️ Link indisponível ou relativo: {{ item.url or "não informado" }}</div>
+                {% endif %}
             </div>
             {% endfor %}
         </div>
@@ -138,52 +154,73 @@ EMAIL_HTML_TEMPLATE = """
 </html>
 """
 
+
+def _is_valid_http_url(url: str) -> bool:
+    """Retorna True apenas se a URL começar com http:// ou https://."""
+    return isinstance(url, str) and url.strip().startswith(("http://", "https://"))
+
+
 def send_notification_email(editais: List[Dict], dry_run: bool = False) -> bool:
     """Sends HTML email via SMTP or prints to terminal if dry_run is True."""
     if not editais:
-        print("[Notifier] Nenhum edital novo para enviar.")
+        print("[Notifier] Nenhum edital novo para enviar.", flush=True)
         return True
 
-    from jinja2 import Template
+    prepared_editais = []
+    for item in editais:
+        copied = dict(item)
+        raw_url = (copied.get("url") or "").strip()
+        copied["url"] = raw_url
+        copied["has_valid_url"] = _is_valid_http_url(raw_url)
+        prepared_editais.append(copied)
+
     date_str = datetime.now().strftime("%d/%m/%Y")
     template = Template(EMAIL_HTML_TEMPLATE)
-    html_content = template.render(editais=editais, date_str=date_str)
+    html_content = template.render(editais=prepared_editais, date_str=date_str)
 
     if dry_run:
-        print("\n================ [PRÉ-VIEW DO E-MAIL (DRY RUN)] ================")
-        print(f"Para: {Config.NOTIFY_EMAIL}")
-        print(f"Assunto: 🎓 {len(editais)} Nova(s) Bolsa(s) de Capacitação em TI Encontrada(s)!")
-        print("----------------------------------------------------------------")
-        for item in editais:
-            print(f"• {item['title']}")
-            print(f"  Bolsa: {item['stipend_info']}")
-            print(f"  Tópicos: {', '.join(item['topics'])}")
-            print(f"  URL: {item['url']}\n")
-        print("=================================================================\n")
+        print("\n================ [PRÉ-VIEW DO E-MAIL (DRY RUN)] ================", flush=True)
+        print(f"Para: {Config.NOTIFY_EMAIL}", flush=True)
+        print(f"Assunto: 🎓 {len(prepared_editais)} Nova(s) Bolsa(s) de Capacitação em TI Encontrada(s)!", flush=True)
+        print("----------------------------------------------------------------", flush=True)
+        for item in prepared_editais:
+            url_display = (
+                item["url"]
+                if item["has_valid_url"]
+                else f"URL inválida/relativa ({item['url'] or 'vazia'})"
+            )
+            print(f"• {item['title']}", flush=True)
+            print(f"  Bolsa: {item['stipend_info']}", flush=True)
+            print(f"  Tópicos: {', '.join(item['topics'])}", flush=True)
+            print(f"  URL: {url_display}\n", flush=True)
+        print("=================================================================\n", flush=True)
         return True
 
     missing_configs = Config.validate()
     if missing_configs:
-        print(f"[Notifier] Erro ao enviar e-mail. Variáveis ausentes: {', '.join(missing_configs)}")
+        print(
+            f"[Notifier] Erro ao enviar e-mail. Variáveis ausentes: {', '.join(missing_configs)}",
+            flush=True,
+        )
         return False
 
     try:
         msg = MIMEMultipart("alternative")
-        msg["Subject"] = f"🎓 {len(editais)} Nova(s) Bolsa(s) de Capacitação em TI Encontrada(s)!"
+        msg["Subject"] = f"🎓 {len(prepared_editais)} Nova(s) Bolsa(s) de Capacitação em TI Encontrada(s)!"
         msg["From"] = Config.SMTP_USER
         msg["To"] = Config.NOTIFY_EMAIL
 
         part_html = MIMEText(html_content, "html", "utf-8")
         msg.attach(part_html)
 
-        print(f"[Notifier] Conectando ao servidor SMTP {Config.SMTP_SERVER}:{Config.SMTP_PORT}...")
+        print(f"[Notifier] Conectando ao servidor SMTP {Config.SMTP_SERVER}:{Config.SMTP_PORT}...", flush=True)
         with smtplib.SMTP(Config.SMTP_SERVER, Config.SMTP_PORT) as server:
             server.starttls()
             server.login(Config.SMTP_USER, Config.SMTP_PASSWORD)
             server.sendmail(Config.SMTP_USER, Config.NOTIFY_EMAIL, msg.as_string())
-        
-        print(f"[Notifier] E-mail enviado com sucesso para {Config.NOTIFY_EMAIL}!")
+
+        print(f"[Notifier] E-mail enviado com sucesso para {Config.NOTIFY_EMAIL}!", flush=True)
         return True
     except Exception as e:
-        print(f"[Notifier] Falha crítica ao enviar e-mail via SMTP: {e}")
+        print(f"[Notifier] Falha crítica ao enviar e-mail via SMTP: {e}", flush=True)
         return False

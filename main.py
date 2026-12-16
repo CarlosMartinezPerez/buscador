@@ -83,7 +83,7 @@ def main():
 
         print(f" [{idx}/{len(unseen_candidates)}] Analisando: {title[:50]}...")
 
-        full_content = fetch_page_content(url)
+        full_content = fetch_page_content(url, fallback_text=snippet)
         evaluation = analyze_candidate_with_gemini(
             title,
             url,
