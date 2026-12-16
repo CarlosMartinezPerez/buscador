@@ -36,7 +36,7 @@ def main():
             {
                 "title": "Edital de Teste - Residência em IA & Sistemas Embarcados",
                 "stipend_info": "R$ 2.500/mês",
-                "deadline": "30/08/2026",
+                "deadline": "30/12/2026",
                 "topics": ["IA", "Sistemas Embarcados", "IoT"],
                 "summary": (
                     "Este é um e-mail de teste para verificar "
@@ -64,7 +64,7 @@ def main():
         if not database.is_url_seen(candidate["url"])
     ]
     print(
-        f"➜ {len(unseen_candidates)} candidata(s) inédita(s) "
+        f"➜ {len(unseen_candidates)} candidata(s) com URL inédita "
         "(não processadas anteriormente)."
     )
 
@@ -74,6 +74,7 @@ def main():
 
     print("\n🤖 [2/4] Analisando conteúdo com Gemini AI...")
     valid_editais = []
+    seen_keys_in_batch = set()
 
     for idx, candidate in enumerate(unseen_candidates, 1):
         url = candidate["url"]
@@ -94,54 +95,99 @@ def main():
         print(f"URL: {url}")
 
         if evaluation is None:
-            print("Gemini retornou None.")
-            print("❌ Rejeitado: não foi possível obter uma avaliação válida.")
+            print("❌ Rejeitado: falha na resposta do Gemini.")
             print("=" * 80)
-            time.sleep(1)
+            time.sleep(5)
             continue
 
+        canonical_key = database.normalize_canonical_key(
+            institution=evaluation.institution,
+            program_name=evaluation.program_name,
+            edital_code=evaluation.edital_code,
+            year=str(evaluation.edital_year),
+        )
+
         print(f"is_valid........: {evaluation.is_valid}")
+        print(f"is_expired......: {evaluation.is_expired}")
         print(f"has_scholarship.: {evaluation.has_scholarship}")
+        print(f"canonical_key...: {canonical_key}")
         print(f"title...........: {evaluation.title}")
-        print(f"topics..........: {evaluation.topics}")
-        print(f"stipend_info....: {evaluation.stipend_info}")
-        print(f"deadline........: {evaluation.deadline}")
-        print(f"summary.........: {evaluation.summary}")
+        print(f"deadline........: {evaluation.deadline} ({evaluation.deadline_iso})")
 
-        approved = evaluation.is_valid and evaluation.has_scholarship
+        approved = (
+            evaluation.is_valid
+            and evaluation.has_scholarship
+            and not evaluation.is_expired
+        )
 
-        if approved:
-            print(f"✨ APROVADO! Bolsa: {evaluation.stipend_info}")
-
-            edital_dict = {
-                "url": url,
-                "title": evaluation.title or title,
-                "topics": evaluation.topics,
-                "has_scholarship": evaluation.has_scholarship,
-                "stipend_info": evaluation.stipend_info,
-                "deadline": evaluation.deadline,
-                "summary": evaluation.summary,
-            }
-            valid_editais.append(edital_dict)
-
+        if not approved:
+            reason = "EXPIRADO" if evaluation.is_expired else "FORA DOS CRITÉRIOS"
+            print(f"❌ Rejeitado ({reason}).")
             if not args.dry_run:
                 database.save_edital(
                     url=url,
+                    canonical_key=canonical_key,
                     title=evaluation.title or title,
                     topics=", ".join(evaluation.topics),
                     stipend=evaluation.stipend_info,
                     deadline=evaluation.deadline,
                     summary=evaluation.summary,
+                    status="REJECTED",
                 )
-        else:
-            print("❌ Rejeitado pelos critérios TI + bolsa + validade.")
+            print("=" * 80)
+            time.sleep(5)
+            continue
+
+        # Verifica duplicata semântica (no histórico do SQLite ou no lote atual)
+        if canonical_key in seen_keys_in_batch or database.is_edital_seen(canonical_key):
+            print(f"🔁 Ignorado (Duplicata canônica já registrada: {canonical_key})")
+            if not args.dry_run:
+                database.save_edital(
+                    url=url,
+                    canonical_key=canonical_key,
+                    title=evaluation.title or title,
+                    topics=", ".join(evaluation.topics),
+                    stipend=evaluation.stipend_info,
+                    deadline=evaluation.deadline,
+                    summary=evaluation.summary,
+                    status="DUPLICATE",
+                )
+            print("=" * 80)
+            time.sleep(5)
+            continue
+
+        print(f"✨ APROVADO! Bolsa: {evaluation.stipend_info}")
+        seen_keys_in_batch.add(canonical_key)
+
+        edital_dict = {
+            "url": url,
+            "title": evaluation.title or title,
+            "topics": evaluation.topics,
+            "has_scholarship": evaluation.has_scholarship,
+            "stipend_info": evaluation.stipend_info,
+            "deadline": evaluation.deadline,
+            "summary": evaluation.summary,
+        }
+        valid_editais.append(edital_dict)
+
+        if not args.dry_run:
+            database.save_edital(
+                url=url,
+                canonical_key=canonical_key,
+                title=evaluation.title or title,
+                topics=", ".join(evaluation.topics),
+                stipend=evaluation.stipend_info,
+                deadline=evaluation.deadline,
+                summary=evaluation.summary,
+                status="APPROVED",
+            )
 
         print("=" * 80)
-        time.sleep(1)
+        time.sleep(5)
 
     print(
         f"\n📧 [3/4] Preparando notificação para "
-        f"{len(valid_editais)} edital(is) qualificado(s)..."
+        f"{len(valid_editais)} edital(is) realmente inédito(s)..."
     )
 
     if valid_editais:
